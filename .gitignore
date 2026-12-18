@@ -8,3 +8,4 @@ history_excel.csv
 debug/
 .claude/launch.json
 .playwright-mcp/
+run-summary.json
