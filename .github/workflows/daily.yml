@@ -3,6 +3,10 @@ name: daily-price-scrape
 on:
   schedule:
     - cron: "30 6 * * *" # 06:30 UTC = 08:30 CEST / 07:30 CET
+    # Backup start. GitHub often starts scheduled runs hours late or drops one
+    # (2026-12-14 had none). The guard below skips this run when today's prices
+    # are already in, so it costs no Firecrawl credits on normal days.
+    - cron: "30 15 * * *"
   workflow_dispatch: {}
 
 permissions:
@@ -20,17 +24,29 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Skip if today's prices are already in
+        id: guard
+        run: |
+          if [ "${{ github.event_name }}" = "schedule" ] && python3 src/check_run.py --scraped-today; then
+            echo "Prices for today are already recorded, skipping this run."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Scrape prices and rebuild dashboard
+        if: steps.guard.outputs.skip != 'true'
         env:
           FIRECRAWL_API_KEY: ${{ secrets.FIRECRAWL_API_KEY }}
           DEBUG_DUMP_DIR: debug
+          RUN_SUMMARY: run-summary.json
         run: |
           python3 src/scrape.py
           python3 src/dashboard.py
           python3 src/export.py
 
       - name: Upload pages of failed extractions
-        if: always()
+        if: always() && steps.guard.outputs.skip != 'true'
         uses: actions/upload-artifact@v4
         with:
           name: failed-pages
@@ -39,6 +55,7 @@ jobs:
           retention-days: 7
 
       - name: Commit snapshot and dashboard
+        if: steps.guard.outputs.skip != 'true'
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
@@ -55,13 +72,23 @@ jobs:
           }
 
       - name: Assemble Pages site
+        if: steps.guard.outputs.skip != 'true'
         run: |
           mkdir -p site
           cp dashboard.html site/index.html
           cp history.csv history_excel.csv site/
 
       - uses: actions/upload-pages-artifact@v3
+        if: steps.guard.outputs.skip != 'true'
         with:
           path: site
 
       - uses: actions/deploy-pages@v4
+        if: steps.guard.outputs.skip != 'true'
+
+      # Runs last, so the prices that did come in are still committed and shown.
+      # A red run here means the dashboard is not up to date (GitHub mails the
+      # repo owner about failed runs).
+      - name: Check that the prices really came in
+        if: steps.guard.outputs.skip != 'true'
+        run: python3 src/check_run.py run-summary.json

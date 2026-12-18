@@ -207,12 +207,14 @@ def run_live(conn):
         sys.exit(f"budget guard: {len(matches)} matches > MAX_PAGES_PER_RUN={MAX_PAGES_PER_RUN}")
     ok = 0
     enhanced_failures = 0
+    fetch_errors = []
     for match in matches:
         try:
             page = direct_fetch(match) or firecrawl_fetch(match["url"], api_key)
         except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
             db.add_snapshot(conn, match["id"], None, None, None, "none", f"fetch error: {exc}")
             print(f"  FAIL  {match['sku']} @ {match['marketplace']}: {exc}")
+            fetch_errors.append(str(exc))
             continue
         if match["marketplace"] == "amazon":
             page, enhanced_failures = retry_amazon_if_soft_blocked(
@@ -220,6 +222,17 @@ def run_live(conn):
         ok += record(conn, match, page)
         time.sleep(REQUEST_PAUSE_S)
     print(f"done: {ok}/{len(matches)} prices recorded")
+    write_summary(ok, len(matches), fetch_errors)
+
+
+def write_summary(ok, total, fetch_errors):
+    """If RUN_SUMMARY is set, write the run's coverage as JSON for the
+    workflow's coverage check (see check_run.py)."""
+    path = os.environ.get("RUN_SUMMARY")
+    if not path:
+        return
+    Path(path).write_text(json.dumps(
+        {"ok": ok, "total": total, "fetch_errors": fetch_errors}, indent=2))
 
 
 def run_ingest(conn, path):
